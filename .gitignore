@@ -1,0 +1,10 @@
+.DS_Store
+
+# Never publish local Codex state or credentials.
+auth.json
+config.toml
+*.sqlite
+*.sqlite-*
+*.bak
+*.bak-*
+*.log

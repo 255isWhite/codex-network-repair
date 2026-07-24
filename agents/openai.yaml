@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Network Repair"
+  short_description: "Diagnose and repair Codex proxy and timeout failures"
+  default_prompt: "Use $codex-network-repair to diagnose and safely repair this Codex connectivity or first-turn timeout issue."
