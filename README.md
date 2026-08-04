@@ -6,6 +6,7 @@
 
 - 首次对话长时间停留在 `Working`
 - `curl` 可以访问外网，但 Codex 请求超时
+- SSH 反向代理可供 `curl` 使用，但静态 Linux Codex 仍然直连公网
 - Clash 端口发生变化，Codex 仍继承历史端口
 - 代理端口可以建立 TCP 连接，但 HTTP、SOCKS 或 TLS 协议实际不可用
 - HTTPS 请求正常，而 Responses WebSocket 握手失败
@@ -21,6 +22,7 @@
 - 支持 macOS 和远程 Linux 主机
 - 修改配置前要求备份，修复后要求通过 Doctor 和真实模型请求验证
 - 附带经过测试的只读诊断脚本
+- 附带仅代理 `/models` 与 `/responses` 的回环流式代理脚本
 
 ## 安装
 
@@ -121,15 +123,27 @@ supports_websockets = false
 
 只有日志明确指出某个组件一直处于 `startup_complete=false` 或达到启动超时时，才禁用对应 Apps 或 MCP server，并说明功能影响。
 
+### 静态 Linux Codex 不使用 shell 代理
+
+如果代理后的 `curl` 正常，但定向连接日志显示 Codex 仍在直连公网，先用
+`file` 和 `ldd` 判断二进制是否静态链接。静态 musl 构建无法通过
+`LD_PRELOAD/proxychains` 接管。
+
+在用户接受“远端 Codex 依赖 SSH 客户端机器”的前提下，可在可信客户端运行
+`scripts/codex_loopback_reverse_proxy.mjs`，再通过 SSH `RemoteForward` 暴露到远端
+回环地址，并让自定义 HTTP provider 指向该端口。代理必须由服务管理器托管，
+且同时转发 `/models` 与 `/responses`。
+
 ## 实际案例
 
-仓库总结了三个经过验证的案例：
+仓库总结了四个经过验证的案例：
 
 | 环境 | 主要问题 | 修复结果 |
 | --- | --- | --- |
 | 远程 Linux A | CLI、Apps MCP 与 bridge 使用不同代理 | 统一有效代理，按证据处理 Apps 启动阻塞 |
 | macOS | HTTPS 正常，但首轮 WebSocket 直接连接超时 | 强制 HTTPS，真实请求约 5 秒返回 |
 | 远程 Linux B | 代理端口监听正常，但 HTTP/TLS 协议不可用 | Codex 专用切换到有效端口，请求 4.62 秒返回 |
+| 远程 Linux C | curl 使用 SSH 代理，但静态 Codex 绕过代理直连 | 回环反向代理 + 自定义 provider，Doctor 全绿，请求 7.476 秒返回 |
 
 详细过程见 [`references/cases.md`](references/cases.md)。
 
@@ -153,7 +167,8 @@ codex-network-repair/
 ├── references/
 │   └── cases.md
 └── scripts/
-    └── diagnose_codex_network.sh
+    ├── diagnose_codex_network.sh
+    └── codex_loopback_reverse_proxy.mjs
 ```
 
 `SKILL.md` 是 Codex 的运行说明；`README.md` 面向 GitHub 用户；`references/` 保存案例经验；`scripts/` 提供确定性的只读诊断。
@@ -166,6 +181,7 @@ codex-network-repair/
 python3 ~/.codex/skills/.system/skill-creator/scripts/quick_validate.py .
 bash -n scripts/diagnose_codex_network.sh
 ./scripts/diagnose_codex_network.sh --help
+node --check scripts/codex_loopback_reverse_proxy.mjs
 ```
 
 ## 发布前检查

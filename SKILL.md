@@ -1,6 +1,6 @@
 ---
 name: codex-network-repair
-description: Diagnose and safely repair Codex CLI, Codex desktop app-server, and codex-bridge connectivity failures. Use for first-turn Working hangs, response timeouts, curl working while Codex fails, stale Clash or proxy ports, WebSocket handshake failures, proxy variables not inherited by Codex processes, model-list refresh timeouts, or MCP/apps startup delays on macOS or remote Linux hosts.
+description: Diagnose and safely repair Codex CLI, Codex desktop app-server, and codex-bridge connectivity failures. Use for first-turn Working hangs, response timeouts, curl working while Codex fails, stale Clash or proxy ports, WebSocket handshake failures, proxy variables not inherited or consumed by Codex, static Linux binaries that bypass proxychains, SSH reverse-tunnel setups, model-list refresh timeouts, or MCP/apps startup delays on macOS or remote Linux hosts.
 ---
 
 # Codex Network Repair
@@ -58,7 +58,37 @@ Look for:
 - a bridge configured for one port while its child inherited another; and
 - a GUI app launched without shell proxy variables.
 
-### 4. Use Codex-native evidence
+### 4. Prove the model client consumed the proxy
+
+A successful proxied `curl` proves the tunnel and proxy, not that the Codex
+model client used either one. When `curl` succeeds but `codex exec` still
+times out, run one short request with targeted connection logging:
+
+```bash
+RUST_LOG='codex_api=debug,codex_core::client=debug,hyper_util::client::legacy::connect::http=debug' \
+  timeout 25s codex exec --skip-git-repo-check \
+  -c model_reasoning_effort=low 'Reply exactly OK'
+```
+
+Do not enable broad trace logging that could include headers or bodies. If the
+connection logs repeatedly show direct public destinations while the verified
+proxy receives no traffic, treat proxy non-consumption as the primary failure;
+do not spend more turns tuning WebSockets or Apps.
+
+Before trying `proxychains`, `tsocks`, or any `LD_PRELOAD` interception, inspect
+the executable:
+
+```bash
+file "$(command -v codex)"
+ldd "$(command -v codex)" 2>&1 || true
+```
+
+`LD_PRELOAD` cannot intercept a statically linked executable. Official Linux
+standalone releases may be static musl binaries, so verify the artifact instead
+of assuming proxychains will affect it. A proxychains-wrapped dynamic `curl`
+succeeding says nothing about a static Codex binary.
+
+### 5. Use Codex-native evidence
 
 Run:
 
@@ -120,6 +150,44 @@ supports_websockets = false
 
 Do not attempt to override the reserved built-in `openai` provider. Test this configuration with command-line overrides before persisting it. This repair trades WebSocket transport for predictable HTTPS behavior and is appropriate only when logs or Doctor show the WebSocket path is the delay.
 
+### Remote model client bypasses the shell proxy
+
+Use this only when targeted logs prove that the model client still connects
+directly, the remote host cannot reach ChatGPT, and the user accepts a dependency
+on the SSH client machine.
+
+1. Run a narrow HTTP reverse proxy on the trusted client machine. Bind it to
+   loopback, forward only `GET /models` and `POST /responses`, stream responses,
+   and never log authorization headers or request bodies. Use
+   `scripts/codex_loopback_reverse_proxy.mjs` when Node.js is available.
+2. Use SSH `RemoteForward` to expose that client loopback service only as a
+   remote loopback port. Do not bind either end to a LAN address.
+3. Point a non-reserved Codex provider at the remote loopback port:
+
+```toml
+model_provider = "ssh-local"
+
+[model_providers.ssh-local]
+name = "OpenAI via local SSH tunnel"
+base_url = "http://127.0.0.1:17891"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+```
+
+4. Supervise the client-side reverse proxy with the platform service manager
+   (`launchd`, systemd, or an equivalent). Do not assume `nohup` or an SSH
+   `LocalCommand` child will survive the launching process or automation sandbox.
+5. If Doctor separately probes the built-in ChatGPT base URL, retain a
+   Codex-scoped shell proxy for diagnostics and set `NO_PROXY` for the loopback
+   provider. The real model request and Doctor reachability probe can require
+   different routes.
+
+Forward both `/models` and `/responses`. Forwarding only `/responses` causes
+model refresh 404s or startup warnings even when conversations eventually work.
+Do not copy ChatGPT tokens to the client proxy; pass the incoming authorization
+headers through in memory and keep the service loopback-only.
+
 ### codex-bridge does not inherit the proxy
 
 If the existing bridge schema supports it, set its verified endpoint:
@@ -173,4 +241,5 @@ Use a brand-new login or interactive shell without manually exporting proxy vari
 ## Resources
 
 - Run `scripts/diagnose_codex_network.sh` for a redacted, read-only baseline on macOS or Linux.
+- Run `scripts/codex_loopback_reverse_proxy.mjs` only for the proven remote-static-client case. Keep it loopback-only and supervise it.
 - Read `references/cases.md` for the distilled cases that motivated the decision rules.
